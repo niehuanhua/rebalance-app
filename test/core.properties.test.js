@@ -29,11 +29,11 @@ function randomCase(rand) {
 
     return bp.map((ratioBp, i) => ({
         name: `资产${i + 1}`,
-        current: (Math.floor(rand() * 2000000) / 100).toFixed(2),
+        current: ((Math.floor(rand() * 2000000) + 1) / 100).toFixed(2),
         ratioPct: (ratioBp / 100).toFixed(2),
         buyFeePct: pick(fees),
         sellFeePct: pick(fees),
-        price: (Math.floor(rand() * 500000) / 10000 + 0.0001).toFixed(4),
+        shares: (Math.floor(rand() * 500000) / 10000 + 0.0001).toFixed(4),
     }));
 }
 

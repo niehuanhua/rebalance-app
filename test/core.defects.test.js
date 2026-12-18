@@ -4,7 +4,8 @@
  * 数字模型：
  *   金额一律整数「分」      currentCents / netCents / feeCents / cashCents
  *   比例一律整数「基点」    ratioBp / buyFeeBp / sellFeeBp（100% = 10000bp）
- *   价格一律整数「万分之一元」priceUnit（1.2345 元 → 12345）
+ *   份额一律整数「万分之一份」sharesUnit（1000.0001 份 → 10000001）
+ *   当前价格不录入，由「当前市值 ÷ 当前份额」推算
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -30,8 +31,8 @@ test('解析不了的输入返回 null，而不是悄悄变成 0', () => {
     assert.equal(Core.parseScaledInt(undefined, 100), null);
 });
 
-test('价格保留 4 位：1.23456 → 12346（万分之一元）', () => {
-    assert.equal(Core.parseScaledInt('1.23456', 10000), 12346);
+test('份额保留 4 位：1234.56785 → 12345679（万分之一份）', () => {
+    assert.equal(Core.parseScaledInt('1234.56785', 10000), 12345679);
     assert.equal(Core.parseScaledInt('0.0001', 10000), 1);
 });
 
@@ -55,7 +56,7 @@ test('默认比例：任何资产数合计都是 100%', () => {
 /* ---------------- 输入校验 ---------------- */
 
 const raw = (o) => Object.assign(
-    { name: 'A', current: '10000', ratioPct: '50', buyFeePct: '0', sellFeePct: '0', price: '10' }, o);
+    { name: 'A', current: '10000', ratioPct: '50', buyFeePct: '0', sellFeePct: '0', shares: '1000' }, o);
 
 test('比例留空要报错，不能说「合计 99.5%」这种误导话', () => {
     const r = Core.readAssets([
@@ -66,16 +67,31 @@ test('比例留空要报错，不能说「合计 99.5%」这种误导话', () =>
     assert.match(r.error, /第 2 行.*比例/);
 });
 
-test('价格填 0 要报错，不能偷偷当成 0.0001', () => {
-    const r = Core.readAssets([raw({ price: '0' })]);
+test('市值大于 0 时，份额填 0 要报错', () => {
+    const r = Core.readAssets([raw({ shares: '0' })]);
     assert.equal(r.ok, false);
-    assert.match(r.error, /第 1 行.*价格/);
+    assert.match(r.error, /第 1 行.*份额/);
 });
 
-test('负价格要报错（原来会算出负份额）', () => {
-    const r = Core.readAssets([raw({ price: '-5' })]);
+test('负份额要报错', () => {
+    const r = Core.readAssets([raw({ shares: '-5' })]);
     assert.equal(r.ok, false);
-    assert.match(r.error, /第 1 行.*价格/);
+    assert.match(r.error, /第 1 行.*份额/);
+});
+
+test('份额没填或不是数字要报错', () => {
+    const blank = Core.readAssets([raw({ shares: '' })]);
+    assert.equal(blank.ok, false);
+    assert.match(blank.error, /第 1 行.*份额/);
+    const bad = Core.readAssets([raw({ shares: 'abc' })]);
+    assert.equal(bad.ok, false);
+    assert.match(bad.error, /第 1 行.*份额/);
+});
+
+test('市值为 0 但份额大于 0 要报错（算不出价格）', () => {
+    const r = Core.readAssets([raw({ current: '0', shares: '1000' })]);
+    assert.equal(r.ok, false);
+    assert.match(r.error, /第 1 行.*市值/);
 });
 
 test('负市值要报错', () => {
@@ -89,17 +105,17 @@ test('负费率要报错', () => {
     assert.equal(Core.readAssets([raw({ sellFeePct: '-1' })]).ok, false);
 });
 
-test('市值留空当作 0（沿用旧行为，不报错）', () => {
-    const r = Core.readAssets([raw({ current: '' }), raw({ name: 'B' })]);
-    assert.equal(r.ok, true);
+test('市值留空当作 0（沿用旧行为，不报错；空仓份额填 0）', () => {
+    const r = Core.readAssets([raw({ current: '', shares: '0' }), raw({ name: 'B' })]);
+    assert.equal(r.ok, true, r.error);
     assert.equal(r.assets[0].currentCents, 0);
 });
 
 /* ---------------- 金额守恒 ---------------- */
 
 const TWO_WAY = [
-    raw({ name: 'A', current: '242992.69', ratioPct: '50', price: '1.2345' }),
-    raw({ name: 'B', current: '688939.38', ratioPct: '50', price: '2.3456' }),
+    raw({ name: 'A', current: '242992.69', ratioPct: '50', shares: '196837.4386' }),
+    raw({ name: 'B', current: '688939.38', ratioPct: '50', shares: '293690.8426' }),
 ];
 
 test('五五开：卖出与买入金额完全相等，不再凭空多出 0.01 元缺口', () => {
@@ -140,8 +156,8 @@ test('三个资产 34/33/33：目标市值合计仍然不差分', () => {
 
 test('买入：交易金额、手续费、实际掏现金 是三个数', () => {
     const { assets } = Core.readAssets([
-        raw({ name: 'A', current: '5000', ratioPct: '100', buyFeePct: '0.5', price: '2' }),
-        raw({ name: 'B', current: '5000', ratioPct: '0', price: '2' }),
+        raw({ name: 'A', current: '5000', ratioPct: '100', buyFeePct: '0.5', shares: '2500' }),
+        raw({ name: 'B', current: '5000', ratioPct: '0', shares: '2500' }),
     ]);
     const r = Core.computeRebalance(assets);
     const a = r.rows.find(x => x.name === 'A');
@@ -153,8 +169,8 @@ test('买入：交易金额、手续费、实际掏现金 是三个数', () => {
 
 test('卖出：默认不收费，填了费率才扣', () => {
     const zero = Core.computeRebalance(Core.readAssets([
-        raw({ name: 'A', current: '20000', ratioPct: '50', sellFeePct: '0' }),
-        raw({ name: 'B', current: '0', ratioPct: '50' }),
+        raw({ name: 'A', current: '20000', ratioPct: '50', sellFeePct: '0', shares: '2000' }),
+        raw({ name: 'B', current: '0', ratioPct: '50', shares: '0' }),
     ]).assets);
     const s0 = zero.rows.find(x => x.name === 'A');
     assert.equal(s0.amountCents, 1000000);
@@ -162,8 +178,8 @@ test('卖出：默认不收费，填了费率才扣', () => {
     assert.equal(s0.cashCents, 1000000);
 
     const withFee = Core.computeRebalance(Core.readAssets([
-        raw({ name: 'A', current: '20000', ratioPct: '50', sellFeePct: '0.5' }),
-        raw({ name: 'B', current: '0', ratioPct: '50' }),
+        raw({ name: 'A', current: '20000', ratioPct: '50', sellFeePct: '0.5', shares: '2000' }),
+        raw({ name: 'B', current: '0', ratioPct: '50', shares: '0' }),
     ]).assets);
     const s1 = withFee.rows.find(x => x.name === 'A');
     assert.equal(s1.amountCents, 1000000);
@@ -171,13 +187,15 @@ test('卖出：默认不收费，填了费率才扣', () => {
     assert.equal(s1.cashCents, 995000);      // 到账少 50
 });
 
-test('份额按毛额算：卖出 10000 元、费率 0.5%，份额仍是 10000/单价', () => {
+test('份额按毛额算：卖出 10000 元、费率 0.5%，份额仍是 10000/推算单价', () => {
+    // 市值 20000、份额 2000 → 单价 10 元/份
     const { assets } = Core.readAssets([
-        raw({ name: 'A', current: '20000', ratioPct: '50', sellFeePct: '0.5', price: '10' }),
-        raw({ name: 'B', current: '0', ratioPct: '50', price: '10' }),
+        raw({ name: 'A', current: '20000', ratioPct: '50', sellFeePct: '0.5', shares: '2000' }),
+        raw({ name: 'B', current: '0', ratioPct: '50', shares: '0' }),
     ]);
     const r = Core.computeRebalance(assets);
     const a = r.rows.find(x => x.name === 'A');
+    assert.equal(a.price, '10.0000');
     assert.equal(a.shares, '1000.00');
 });
 
@@ -185,8 +203,8 @@ test('份额按毛额算：卖出 10000 元、费率 0.5%，份额仍是 10000/�
 
 test('转换规划按「到手的现金」配对，不按毛额', () => {
     const { assets } = Core.readAssets([
-        raw({ name: '卖', current: '20000', ratioPct: '50', sellFeePct: '0.5', price: '10' }),
-        raw({ name: '买', current: '0', ratioPct: '50', buyFeePct: '0', price: '10' }),
+        raw({ name: '卖', current: '20000', ratioPct: '50', sellFeePct: '0.5', shares: '2000' }),
+        raw({ name: '买', current: '0', ratioPct: '50', buyFeePct: '0', shares: '0' }),
     ]);
     const r = Core.computeRebalance(assets);
     const plan = Core.generateConvertPlan(r.rows);

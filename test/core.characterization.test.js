@@ -15,7 +15,7 @@ const assert = require('node:assert/strict');
 const Core = require('../core.js');
 
 const raw = (o) => Object.assign(
-    { name: 'A', current: '10000', ratioPct: '100', buyFeePct: '0', sellFeePct: '0', price: '10' }, o);
+    { name: 'A', current: '10000', ratioPct: '100', buyFeePct: '0', sellFeePct: '0', shares: '1000' }, o);
 
 const readOne = (o) => {
     const r = Core.readAssets([raw(o)]);
@@ -32,8 +32,8 @@ test('名字留空时用「资产N」补位，前后空格去掉', () => {
 
 test('当前市值填不出来要报错（不再悄悄当 0）', () => {
     assert.equal(Core.readAssets([raw({ current: 'abc' })]).ok, false);
-    // 但完全留空仍然当作 0，沿用旧行为
-    assert.equal(readOne({ current: '' }).currentCents, 0);
+    // 但完全留空仍然当作 0，沿用旧行为（空仓时份额也填 0）
+    assert.equal(readOne({ current: '', shares: '0' }).currentCents, 0);
 });
 
 test('费率留空当作 0', () => {
@@ -41,9 +41,9 @@ test('费率留空当作 0', () => {
     assert.equal(readOne({ sellFeePct: '' }).sellFeeBp, 0);
 });
 
-test('价格保留 4 位小数，超出部分四舍五入', () => {
-    assert.equal(readOne({ price: '1.23456' }).priceUnit, 12346);
-    assert.equal(readOne({ price: '2' }).priceUnit, 20000);
+test('份额保留 4 位小数，超出部分四舍五入', () => {
+    assert.equal(readOne({ shares: '1234.56785' }).sharesUnit, 12345679);
+    assert.equal(readOne({ shares: '1000' }).sharesUnit, 10000000);
 });
 
 test('比例按基点存：50% → 5000bp，33.33% → 3333bp', () => {
@@ -53,10 +53,11 @@ test('比例按基点存：50% → 5000bp，33.33% → 3333bp', () => {
 
 /* ---------------- 主计算 ---------------- */
 
+// 原来的单价 1.5 / 2.5 / 3.5 换算成份额：10000÷1.5、20000÷2.5、30000÷3.5
 const THREE_WAY = [
-    raw({ name: 'A', current: '10000', ratioPct: '33', buyFeePct: '0.5', price: '1.5' }),
-    raw({ name: 'B', current: '20000', ratioPct: '34', buyFeePct: '0', price: '2.5' }),
-    raw({ name: 'C', current: '30000', ratioPct: '33', buyFeePct: '1', price: '3.5' }),
+    raw({ name: 'A', current: '10000', ratioPct: '33', buyFeePct: '0.5', shares: '6666.6667' }),
+    raw({ name: 'B', current: '20000', ratioPct: '34', buyFeePct: '0', shares: '8000' }),
+    raw({ name: 'C', current: '30000', ratioPct: '33', buyFeePct: '1', shares: '8571.4286' }),
 ];
 
 test('三资产：方向、金额、手续费、份额', () => {
@@ -85,12 +86,33 @@ test('三资产：方向、金额、手续费、份额', () => {
     assert.equal(byName.C.shares, '2914.29');
 });
 
-test('每行保留四位价格与两位费率的字符串形式（导出 Excel 靠它）', () => {
+test('每行保留四位推算价格与两位费率的字符串形式（导出 Excel 靠它）', () => {
     const { assets } = Core.readAssets(THREE_WAY);
     const r = Core.computeRebalance(assets);
     assert.equal(r.rows[0].price, '1.5000');
+    assert.equal(r.rows[0].currentShares, '6666.6667');
     assert.equal(r.rows[0].buyFeePct, '0.50');
     assert.equal(r.rows[0].sellFeePct, '0.00');
+});
+
+test('当前价格按「当前市值 ÷ 当前份额」推算，交易份额按这个价格折算', () => {
+    const { assets } = Core.readAssets([raw({ current: '10000', ratioPct: '100', shares: '2000' })]);
+    const r = Core.computeRebalance(assets);
+    assert.equal(r.ok, true);
+    assert.equal(r.rows[0].price, '5.0000');
+});
+
+test('空仓（市值为 0、份额为 0）不报错，买入份额显示 —', () => {
+    const { assets } = Core.readAssets([
+        raw({ name: 'A', current: '10000', ratioPct: '50', shares: '1000' }),
+        raw({ name: 'B', current: '0', ratioPct: '50', shares: '0' }),
+    ]);
+    const r = Core.computeRebalance(assets);
+    assert.equal(r.ok, true, r.error);
+    const b = r.rows.find(x => x.name === 'B');
+    assert.equal(b.action, '买入');
+    assert.equal(b.price, '—');
+    assert.equal(b.shares, '—');
 });
 
 test('目标比例合计不是 100% 时拒绝计算，并报出实际合计', () => {
@@ -112,7 +134,7 @@ test('比例合计在 ±0.1% 以内算通过', () => {
 });
 
 test('总资产为 0 时拒绝计算', () => {
-    const { assets } = Core.readAssets([raw({ current: '0', ratioPct: '100' })]);
+    const { assets } = Core.readAssets([raw({ current: '0', ratioPct: '100', shares: '0' })]);
     const r = Core.computeRebalance(assets);
     assert.equal(r.ok, false);
     assert.equal(r.error, '总资产为0');
@@ -165,7 +187,7 @@ test('转换规划：没人卖也没人买时给出「无需转换」一行', ()
 
 test('转换规划：只卖不买时，全部记为剩余卖出资金', () => {
     const plan = Core.generateConvertPlan([
-        { name: 'A', action: '卖出', cashCents: 10000, sellFeeBp: 0, priceUnit: 100000 },
+        { name: 'A', action: '卖出', cashCents: 10000, sellFeeBp: 0, currentCents: 1000000, sharesUnit: 10000000 },
     ]);
     assert.equal(plan.length, 1);
     assert.equal(plan[0]['转换状态'], '剩余卖出资金（可提现/备用）');

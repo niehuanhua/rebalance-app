@@ -19,8 +19,8 @@ const NOW = new Date('2026-11-06T10:00:00Z');
 const SAMPLE = {
     assetCount: 2,
     assets: [
-        { name: '沪深300', currentValue: '120000', targetRatio: '60', buyFeeRate: '0.50', sellFeeRate: '0', currentPrice: '4.1234' },
-        { name: '债券基金', currentValue: '80000', targetRatio: '40', buyFeeRate: '0.10', sellFeeRate: '0.05', currentPrice: '1.0500' },
+        { name: '沪深300', currentValue: '120000', targetRatio: '60', buyFeeRate: '0.50', sellFeeRate: '0', currentShares: '29102.1972' },
+        { name: '债券基金', currentValue: '80000', targetRatio: '40', buyFeeRate: '0.10', sellFeeRate: '0.05', currentShares: '76190.4762' },
     ],
 };
 
@@ -29,7 +29,7 @@ const SAMPLE = {
 test('备份内容：带格式标识、版本和导出时间', () => {
     const b = Backup.build(SAMPLE, NOW);
     assert.equal(b.format, 'rebalance-backup');
-    assert.equal(b.formatVersion, 1);
+    assert.equal(b.formatVersion, 2);
     assert.equal(b.app, '资产再平衡计算器');
     assert.equal(b.exportedAt, '2026-11-06T10:00:00.000Z');
     assert.equal(b.assetCount, 2);
@@ -39,7 +39,7 @@ test('备份内容：带格式标识、版本和导出时间', () => {
 test('备份内容：字段原样保留，不做四舍五入', () => {
     const b = Backup.build(SAMPLE, NOW);
     assert.equal(b.assets[0].currentValue, '120000');
-    assert.equal(b.assets[0].currentPrice, '4.1234');
+    assert.equal(b.assets[0].currentShares, '29102.1972');
     assert.equal(b.assets[1].sellFeeRate, '0.05');
 });
 
@@ -56,7 +56,7 @@ test('往返：导出的备份能原样恢复', () => {
 test('往返：名字里有中文、引号、尖括号也不会坏', () => {
     const tricky = {
         assetCount: 1,
-        assets: [{ name: '「稳健」<混合>&"债基"', currentValue: '1', targetRatio: '100', buyFeeRate: '0', sellFeeRate: '0', currentPrice: '1' }],
+        assets: [{ name: '「稳健」<混合>&"债基"', currentValue: '1', targetRatio: '100', buyFeeRate: '0', sellFeeRate: '0', currentShares: '1' }],
     };
     const r = Backup.parse(JSON.stringify(Backup.build(tricky, NOW)));
     assert.equal(r.ok, true, r.error);
@@ -138,7 +138,7 @@ test('宽容：资产缺字段时补成界面认识的默认值', () => {
         targetRatio: '',
         buyFeeRate: '0',
         sellFeeRate: '0',
-        currentPrice: '',
+        currentShares: '',
     });
 });
 
@@ -153,11 +153,11 @@ test('宽容：没有名字的资产按顺序叫「资产N」', () => {
     assert.equal(r.assets[1].name, '资产2');
 });
 
-test('宽容：数字直接存成数字也能读（老备份 / 手改的文件）', () => {
+test('宽容：数字直接存成数字也能读（手改的文件）', () => {
     const r = Backup.parse(JSON.stringify({
         format: 'rebalance-backup',
-        formatVersion: 1,
-        assets: [{ name: 'A', currentValue: 100, targetRatio: 50, buyFeeRate: 0.5, sellFeeRate: 0, currentPrice: 1.5 }],
+        formatVersion: 2,
+        assets: [{ name: 'A', currentValue: 100, targetRatio: 50, buyFeeRate: 0.5, sellFeeRate: 0, currentShares: 1.5 }],
     }));
     assert.equal(r.ok, true, r.error);
     assert.deepEqual(r.assets[0], {
@@ -166,8 +166,69 @@ test('宽容：数字直接存成数字也能读（老备份 / 手改的文件�
         targetRatio: '50',
         buyFeeRate: '0.5',
         sellFeeRate: '0',
-        currentPrice: '1.5',
+        currentShares: '1.5',
     });
+});
+
+/* ---------------- 旧版（v1）备份迁移：currentPrice → currentShares ---------------- */
+
+test('迁移：v1 备份按「市值 ÷ 价格」换算成当前份额', () => {
+    const r = Backup.parse(JSON.stringify({
+        format: 'rebalance-backup',
+        formatVersion: 1,
+        assets: [
+            { name: 'A', currentValue: '120000', targetRatio: '60', buyFeeRate: '0.50', sellFeeRate: '0', currentPrice: '4.1234' },
+            { name: 'B', currentValue: '100', targetRatio: '40', buyFeeRate: '0', sellFeeRate: '0', currentPrice: '2' },
+        ],
+    }));
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.assets[0].currentShares, '29102.1972');
+    assert.equal(r.assets[1].currentShares, '50');
+});
+
+test('迁移：没写版本号的备份按 v1 处理，同样换算', () => {
+    const r = Backup.parse(JSON.stringify({
+        format: 'rebalance-backup',
+        assets: [{ name: 'A', currentValue: '100', currentPrice: '3' }],
+    }));
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.assets[0].currentShares, '33.3333');
+});
+
+test('迁移：v1 备份算不出份额（没价格 / 价格为 0 / 市值为 0）时留空', () => {
+    const r = Backup.parse(JSON.stringify({
+        format: 'rebalance-backup',
+        formatVersion: 1,
+        assets: [
+            { name: '没价格', currentValue: '100' },
+            { name: '价格0', currentValue: '100', currentPrice: '0' },
+            { name: '市值0', currentValue: '0', currentPrice: '2' },
+        ],
+    }));
+    assert.equal(r.ok, true, r.error);
+    r.assets.forEach(a => assert.equal(a.currentShares, ''));
+});
+
+test('迁移：v2 备份只认 currentShares，不再看旧字段 currentPrice', () => {
+    const r = Backup.parse(JSON.stringify({
+        format: 'rebalance-backup',
+        formatVersion: 2,
+        assets: [
+            { name: '有份额', currentValue: '100', currentPrice: '2', currentShares: '42' },
+            { name: '只有旧价格', currentValue: '100', currentPrice: '2' },
+        ],
+    }));
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.assets[0].currentShares, '42');
+    assert.equal(r.assets[1].currentShares, '');
+});
+
+test('deriveShares 边界：负数、非数字、空值都返回空串', () => {
+    assert.equal(Backup.deriveShares('100', '-2'), '');
+    assert.equal(Backup.deriveShares('abc', '2'), '');
+    assert.equal(Backup.deriveShares('', '2'), '');
+    assert.equal(Backup.deriveShares('100', ''), '');
+    assert.equal(Backup.deriveShares('1', '3'), '0.3333');
 });
 
 test('assetCount 以实际资产数为准，不信文件里写的那个数', () => {

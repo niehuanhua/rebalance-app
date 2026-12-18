@@ -119,17 +119,17 @@ await check('242992.69 / 688939.38 五五开：两边都是 222,973.35，没有�
     document.getElementById('assetCount').value = 2;
     createAssetInputs();
     const items = document.querySelectorAll('.asset-item');
-    const set = (i, name, cur, ratio, price, sell) => {
+    const set = (i, name, cur, ratio, shares, sell) => {
       const it = items[i];
       it.querySelector('.assetName').value = name;
       it.querySelector('.currentValue').value = cur;
       it.querySelector('.targetRatio').value = ratio;
-      it.querySelector('.currentPrice').value = price;
+      it.querySelector('.currentShares').value = shares;
       it.querySelector('.sellFeeRate').value = sell;
       it.querySelector('.buyFeeRate').value = '0';
     };
-    set(0, 'A', '242992.69', '50', '1.2345', '0');
-    set(1, 'B', '688939.38', '50', '2.3456', '0');
+    set(0, 'A', '242992.69', '50', '196837.4386', '0');
+    set(1, 'B', '688939.38', '50', '293690.8426', '0');
     window.__alerts = [];
     calculateRebalance();
     const rows = [...document.querySelectorAll('#resultTable tr')].slice(1).map(tr =>
@@ -153,17 +153,17 @@ await check('卖出费率 0.5%：到账少 50，且提示还差 50', async () =>
     document.getElementById('assetCount').value = 2;
     createAssetInputs();
     const items = document.querySelectorAll('.asset-item');
-    const set = (i, name, cur, ratio, price, sell, buy) => {
+    const set = (i, name, cur, ratio, shares, sell, buy) => {
       const it = items[i];
       it.querySelector('.assetName').value = name;
       it.querySelector('.currentValue').value = cur;
       it.querySelector('.targetRatio').value = ratio;
-      it.querySelector('.currentPrice').value = price;
+      it.querySelector('.currentShares').value = shares;
       it.querySelector('.sellFeeRate').value = sell;
       it.querySelector('.buyFeeRate').value = buy;
     };
-    set(0, '卖', '20000', '50', '10', '0.5', '0');
-    set(1, '买', '0', '50', '10', '0', '0');
+    set(0, '卖', '20000', '50', '2000', '0.5', '0');
+    set(1, '买', '0', '50', '0', '0', '0');
     window.__alerts = [];
     calculateRebalance();
     const rows = [...document.querySelectorAll('#resultTable tr')].slice(1).map(tr =>
@@ -193,7 +193,7 @@ await check('资产名里的 HTML 被转义，不会变成真标签', async () =
     it.querySelector('.assetName').value = '<img src=x onerror="window.__xss=1">';
     it.querySelector('.currentValue').value = '100';
     it.querySelector('.targetRatio').value = '100';
-    it.querySelector('.currentPrice').value = '10';
+    it.querySelector('.currentShares').value = '10';
     window.__xss = 0;
     calculateRebalance();
     return {
@@ -208,20 +208,20 @@ await check('资产名里的 HTML 被转义，不会变成真标签', async () =
 });
 
 /* ---------- 5. 输入校验报出具体行号 ---------- */
-await check('价格填 0 → 报「第 1 行」并指出价格', async () => {
+await check('份额填 0（市值大于 0）→ 报「第 1 行」并指出份额', async () => {
   const v = await evaluate(`
     document.getElementById('assetCount').value = 1;
     createAssetInputs();
     const it = document.querySelector('.asset-item');
     it.querySelector('.currentValue').value = '100';
     it.querySelector('.targetRatio').value = '100';
-    it.querySelector('.currentPrice').value = '0';
+    it.querySelector('.currentShares').value = '0';
     window.__alerts = [];
     calculateRebalance();
     return window.__alerts;
   `);
   assert.equal(v.length, 1);
-  assert.match(v[0], /第 1 行.*价格/);
+  assert.match(v[0], /第 1 行.*份额/);
 });
 
 await check('资产数量输入 999 会被夹到 50', async () => {
@@ -243,7 +243,7 @@ await check('填的东西刷新后还在（含卖出费率）', async () => {
     items[0].querySelector('.assetName').value = '股票';
     items[0].querySelector('.sellFeeRate').value = '0.15';
     items[1].querySelector('.assetName').value = '债券';
-    items[1].querySelector('.currentPrice').value = '3.1415';
+    items[1].querySelector('.currentShares').value = '3141.5';
     saveDataFromDom();
     return true;
   `);
@@ -258,12 +258,47 @@ await check('填的东西刷新后还在（含卖出费率）', async () => {
     return {
       names: [...items].map(i => i.querySelector('.assetName').value),
       sell: [...items].map(i => i.querySelector('.sellFeeRate').value),
-      price: [...items].map(i => i.querySelector('.currentPrice').value),
+      shares: [...items].map(i => i.querySelector('.currentShares').value),
     };
   `);
   assert.deepEqual(v.names, ['股票', '债券']);
   assert.deepEqual(v.sell, ['0.15', '0']);
-  assert.equal(v.price[1], '3.1415');
+  assert.equal(v.shares[1], '3141.5');
+});
+
+/* ---------- 7. 旧版本地数据（currentPrice）自动换算成份额 ---------- */
+await check('旧数据里的当前价格按「市值 ÷ 价格」迁移成当前份额', async () => {
+  await evaluate(`
+    localStorage.setItem('assetRebalanceData_v1', JSON.stringify({
+      assetCount: 1,
+      assets: [{ name: '旧数据', currentValue: '10000', targetRatio: '100', buyFeeRate: '0', sellFeeRate: '0', currentPrice: '2' }],
+    }));
+    return true;
+  `);
+  await send('Page.navigate', { url: URL_PAGE });
+  for (let i = 0; i < 100; i++) {
+    const ready = await evaluate(`return document.querySelectorAll('.asset-item').length === 1;`).catch(() => false);
+    if (ready) break;
+    await new Promise(r => setTimeout(r, 100));
+  }
+  const v = await evaluate(`
+    const it = document.querySelector('.asset-item');
+    const stored = JSON.parse(localStorage.getItem('assetRebalanceData_v1'));
+    const parsed = readAssetsFromDom();
+    const r = Core.computeRebalance(parsed.assets);
+    window.__alerts = [];
+    calculateRebalance();
+    return {
+      shares: it.querySelector('.currentShares').value,
+      storedShares: stored.assets[0].currentShares,
+      alerts: window.__alerts,
+      price: r.rows[0].price,
+    };
+  `);
+  assert.equal(v.shares, '5000');
+  assert.equal(v.storedShares, '5000');
+  assert.deepEqual(v.alerts, []);
+  assert.equal(v.price, '2.0000', '推算出来的单价应当是 2 元/份');
 });
 
 // 清理测试留下的本地数据

@@ -9,7 +9,10 @@
  * 数字模型（这是整个文件的地基）：
  *   金额一律用整数「分」        —— 钱不能用小数存，0.1+0.2 那种误差会变成 1 分钱的缺口
  *   比例一律用整数「基点」      —— 100% = 10000bp，1% = 100bp，0.01% = 1bp
- *   价格一律用整数「万分之一元」—— 1.2345 元 = 12345
+ *   份额一律用整数「万分之一份」—— 1000.0001 份 = 10000001
+ *
+ * 当前价格不单独录入：份额固定不变，价格 = 当前市值 ÷ 当前份额。
+ * 交易份额 = 交易金额 ÷ 价格 = 交易金额 × 当前份额 ÷ 当前市值。
  *
  * 只要全部是整数，加减乘除的结果就能一分不差地对上账。
  */
@@ -18,7 +21,7 @@ var Core = (function () {
 
     const BPS = 10000;            // 100% 的基点值
     const CENTS_PER_YUAN = 100;   // 1 元 = 100 分
-    const PRICE_SCALE = 10000;    // 价格精度：万分之一元
+    const SHARE_SCALE = 10000;    // 份额精度：万分之一份
     // 目标市值乘以基点不能超过 2^53，否则整数运算会失真
     const MAX_TOTAL_CENTS = 9e11; // 90 亿元
 
@@ -116,11 +119,18 @@ var Core = (function () {
             if (sellFeeBp === null) return { ok: false, error: `${where}：卖出费率不是数字` };
             if (sellFeeBp < 0 || sellFeeBp >= BPS) return { ok: false, error: `${where}：卖出费率要在 0 到 100 之间` };
 
-            const priceUnit = parseScaledInt(raw.price, PRICE_SCALE);
-            if (priceUnit === null) return { ok: false, error: `${where}：当前价格没填或不是数字` };
-            if (priceUnit <= 0) return { ok: false, error: `${where}：当前价格必须大于 0` };
+            const sharesUnit = parseScaledInt(raw.shares, SHARE_SCALE);
+            if (sharesUnit === null) return { ok: false, error: `${where}：当前份额没填或不是数字` };
+            if (sharesUnit < 0) return { ok: false, error: `${where}：当前份额不能是负数` };
+            if (currentCents > 0 && sharesUnit === 0) {
+                return { ok: false, error: `${where}：当前份额必须大于 0` };
+            }
+            // 市值为 0 又不是 0 份，推不出价格，多半是哪个数填漏了
+            if (currentCents === 0 && sharesUnit > 0) {
+                return { ok: false, error: `${where}：当前市值为 0，无法按当前份额推算价格` };
+            }
 
-            assets.push({ name, currentCents, ratioBp, buyFeeBp, sellFeeBp, priceUnit });
+            assets.push({ name, currentCents, ratioBp, buyFeeBp, sellFeeBp, sharesUnit });
         }
         return { ok: true, assets };
     }
@@ -153,11 +163,19 @@ var Core = (function () {
         return out;
     }
 
-    /* 金额（分）换算成份额：现金 ÷ 单价。
-     * 分 / 100 = 元；万分之一元 / 10000 = 元。所以分子是 cents * 100。
+    /* 金额（分）换算成份额：金额 ÷ 推算单价。
+     * 单价 = 当前市值(元) ÷ 当前份额(份)，所以直接算：
+     *   交易份额 = 交易金额 ÷ 当前市值 × 当前份额
+     * 不先算一个四舍五入过的单价，份额才不会因为中间取整而偏掉。
      */
-    function sharesOf(cents, priceUnit) {
-        return cents * CENTS_PER_YUAN / priceUnit;
+    function sharesOf(cents, currentCents, sharesUnit) {
+        return (cents / currentCents) * (sharesUnit / SHARE_SCALE);
+    }
+
+    /* 当前价格（元/份）：当前市值 ÷ 当前份额。市值为 0 时没有价格。 */
+    function priceOf(currentCents, sharesUnit) {
+        if (currentCents <= 0 || sharesUnit <= 0) return null;
+        return currentCents * CENTS_PER_YUAN / sharesUnit;
     }
 
     /* 再平衡主计算。
@@ -184,6 +202,8 @@ var Core = (function () {
             const targetCents = targets[i];
             const diffCents = a.currentCents - targetCents;   // 正数 = 该卖，负数 = 该买
 
+            const price = priceOf(a.currentCents, a.sharesUnit);
+
             let action = '无';
             let amountCents = 0;
             let feeCents = 0;
@@ -195,14 +215,18 @@ var Core = (function () {
                 amountCents = diffCents;
                 feeCents = Math.round(amountCents * a.sellFeeBp / BPS);
                 cashCents = amountCents - feeCents;           // 到手
-                shares = sharesOf(amountCents, a.priceUnit).toFixed(2);   // 份额按毛额算，不扣费
+                shares = sharesOf(amountCents, a.currentCents, a.sharesUnit).toFixed(2);   // 份额按毛额算，不扣费
             } else if (diffCents < 0) {
                 action = '买入';
                 amountCents = -diffCents;
                 feeCents = Math.round(amountCents * a.buyFeeBp / BPS);
                 cashCents = amountCents + feeCents;           // 实掏
-                shares = sharesOf(amountCents, a.priceUnit).toFixed(2);
+                // 当前市值为 0 的空仓推不出单价，份额只能显示 —
+                shares = price === null ? '—' : sharesOf(amountCents, a.currentCents, a.sharesUnit).toFixed(2);
             }
+
+            const currentSharesText = (a.sharesUnit / SHARE_SCALE).toFixed(4)
+                .replace(/0+$/, '').replace(/\.$/, '');
 
             return {
                 name: a.name,
@@ -211,7 +235,7 @@ var Core = (function () {
                 diffCents,
                 buyFeeBp: a.buyFeeBp,
                 sellFeeBp: a.sellFeeBp,
-                priceUnit: a.priceUnit,
+                sharesUnit: a.sharesUnit,
                 action,
                 amountCents,
                 feeCents,
@@ -223,7 +247,8 @@ var Core = (function () {
                 amount: amountCents / CENTS_PER_YUAN,
                 fee: feeCents / CENTS_PER_YUAN,
                 cash: cashCents / CENTS_PER_YUAN,
-                price: (a.priceUnit / PRICE_SCALE).toFixed(4),
+                price: price === null ? '—' : price.toFixed(4),
+                currentShares: currentSharesText,
                 buyFeePct: (a.buyFeeBp / 100).toFixed(2),
                 sellFeePct: (a.sellFeeBp / 100).toFixed(2),
             };
@@ -246,10 +271,10 @@ var Core = (function () {
         const rows = Array.isArray(rebalanceData) ? rebalanceData : [];
 
         const sellers = rows.filter(r => r.action === '卖出')
-            .map(r => ({ name: r.name, remaining: r.cashCents, priceUnit: r.priceUnit, sellFeeBp: r.sellFeeBp }));
+            .map(r => ({ name: r.name, remaining: r.cashCents, currentCents: r.currentCents, sharesUnit: r.sharesUnit, sellFeeBp: r.sellFeeBp }));
 
         const buyers = rows.filter(r => r.action === '买入')
-            .map(r => ({ name: r.name, remaining: r.cashCents, priceUnit: r.priceUnit }));
+            .map(r => ({ name: r.name, remaining: r.cashCents }));
 
         const plan = [];
 
@@ -265,7 +290,7 @@ var Core = (function () {
                 plan.push({
                     '卖出资产': seller.name,
                     '卖出金额(元)': transfer / CENTS_PER_YUAN,
-                    '卖出份额(份)': sharesOf(gross, seller.priceUnit).toFixed(2),
+                    '卖出份额(份)': sharesOf(gross, seller.currentCents, seller.sharesUnit).toFixed(2),
                     '买入资产': buyer.name,
                     '买入金额(元)': transfer / CENTS_PER_YUAN,
                     '转换状态': '内部资金匹配',
@@ -298,7 +323,7 @@ var Core = (function () {
                 plan.push({
                     '卖出资产': seller.name,
                     '卖出金额(元)': seller.remaining / CENTS_PER_YUAN,
-                    '卖出份额(份)': sharesOf(gross, seller.priceUnit).toFixed(2),
+                    '卖出份额(份)': sharesOf(gross, seller.currentCents, seller.sharesUnit).toFixed(2),
                     '买入资产': '无',
                     '买入金额(元)': 0,
                     '转换状态': '剩余卖出资金（可提现/备用）',
@@ -313,9 +338,9 @@ var Core = (function () {
     }
 
     return {
-        BPS, PRICE_SCALE, CENTS_PER_YUAN,
+        BPS, SHARE_SCALE, CENTS_PER_YUAN,
         parseScaledInt, defaultRatioBp, readAssets, allocate,
-        sharesOf, computeRebalance, generateConvertPlan,
+        sharesOf, priceOf, computeRebalance, generateConvertPlan,
     };
 })();
 

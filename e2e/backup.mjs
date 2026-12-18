@@ -158,7 +158,7 @@ await check('网页版备份：名字和数字原样保留（不是四舍五入�
   const v = await evaluate(`
     document.querySelectorAll('.assetName')[0].value = '沪深300「增强」&<测试>';
     document.querySelectorAll('.currentValue')[0].value = '123456.78';
-    document.querySelectorAll('.currentPrice')[0].value = '4.1234';
+    document.querySelectorAll('.currentShares')[0].value = '30000.1234';
     saveDataFromDom();
     window.__downloads.length = 0;
     exportBackup();
@@ -171,7 +171,7 @@ await check('网页版备份：名字和数字原样保留（不是四舍五入�
   `);
   assert.equal(v.a0.name, '沪深300「增强」&<测试>');
   assert.equal(v.a0.currentValue, '123456.78');
-  assert.equal(v.a0.currentPrice, '4.1234');
+  assert.equal(v.a0.currentShares, '30000.1234');
   assert.ok(v.a1, '第二个资产丢了');
 });
 
@@ -220,6 +220,22 @@ await check('恢复：恢复后旧的计算结果被藏起来，不会拿旧结�
   assert.equal(v.after, 'none', '恢复后结果区还开着');
 });
 
+await check('恢复旧版（v1）备份：当前价格自动换算成当前份额', async () => {
+  const v = await evaluate(`
+    const text = JSON.stringify({ format: 'rebalance-backup', formatVersion: 1,
+      assets: [{ name: '老备份', currentValue: '10000', targetRatio: '100', buyFeeRate: '0', sellFeeRate: '0', currentPrice: '2' }] });
+    await importBackupFromInput({ files: [new File([text], 'old.json')], value: '' });
+    await new Promise(r => setTimeout(r, 100));
+    const stored = JSON.parse(localStorage.getItem('assetRebalanceData_v1'));
+    return {
+      shares: document.querySelectorAll('.currentShares')[0].value,
+      storedShares: stored.assets[0].currentShares,
+    };
+  `);
+  assert.equal(v.shares, '5000');
+  assert.equal(v.storedShares, '5000');
+});
+
 await check('恢复：选错文件（Excel / 照片）会明确拒绝，数据不动', async () => {
   const v = await evaluate(`
     const before = localStorage.getItem('assetRebalanceData_v1');
@@ -240,8 +256,8 @@ await check('恢复：用户点「取消」就不覆盖', async () => {
     window.__confirmAnswer = false;
     const before = localStorage.getItem('assetRebalanceData_v1');
     window.__alerts.length = 0;
-    const text = JSON.stringify({ format: 'rebalance-backup', formatVersion: 1,
-      assets: [{ name: '别动我', currentValue: '1', targetRatio: '100', buyFeeRate: '0', sellFeeRate: '0', currentPrice: '1' }] });
+    const text = JSON.stringify({ format: 'rebalance-backup', formatVersion: 2,
+      assets: [{ name: '别动我', currentValue: '1', targetRatio: '100', buyFeeRate: '0', sellFeeRate: '0', currentShares: '1' }] });
     await importBackupFromInput({ files: [new File([text], 'b.json')], value: '' });
     await new Promise(r => setTimeout(r, 100));
     window.__confirmAnswer = true;

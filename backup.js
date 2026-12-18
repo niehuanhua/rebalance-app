@@ -18,7 +18,7 @@ var Backup = (function () {
     'use strict';
 
     const FORMAT = 'rebalance-backup';
-    const FORMAT_VERSION = 1;
+    const FORMAT_VERSION = 2;   // v2：currentPrice 换成 currentShares（当前份额）
     const APP_NAME = '资产再平衡计算器';
     const MIN_ASSETS = 1;
     const MAX_ASSETS = 50;
@@ -27,7 +27,7 @@ var Backup = (function () {
     const MAX_TEXT_LENGTH = 2 * 1024 * 1024;
 
     /* 界面上的六个输入框，顺序与 createAssetInputs() 一致。 */
-    const FIELDS = ['name', 'currentValue', 'targetRatio', 'buyFeeRate', 'sellFeeRate', 'currentPrice'];
+    const FIELDS = ['name', 'currentValue', 'targetRatio', 'buyFeeRate', 'sellFeeRate', 'currentShares'];
 
     const DEFAULT_BY_FIELD = {
         name: '',
@@ -35,7 +35,7 @@ var Backup = (function () {
         targetRatio: '',
         buyFeeRate: '0',
         sellFeeRate: '0',
-        currentPrice: '',
+        currentShares: '',
     };
 
     function toText(v, fallback) {
@@ -43,17 +43,46 @@ var Backup = (function () {
         return String(v);
     }
 
-    /* 把一个资产对象规整成界面认识的样子：六个字段全是字符串。 */
-    function normalizeAsset(raw, index) {
+    /* v1 备份和旧版本地存储里存的是「当前价格」，不是「当前份额」。
+     * 换算：份额 = 当前市值 ÷ 当前价格。保留 4 位小数，去掉末尾多余的 0。
+     * 换算不了（市值为 0、价格缺失/不是正数）就返回空串，让用户自己补填。
+     */
+    function deriveShares(currentValue, currentPrice) {
+        const vText = String(currentValue == null ? '' : currentValue).trim();
+        const pText = String(currentPrice == null ? '' : currentPrice).trim();
+        if (vText === '' || pText === '') return '';
+        const value = Number(vText);
+        const price = Number(pText);
+        if (!Number.isFinite(value) || !Number.isFinite(price) || value <= 0 || price <= 0) return '';
+        const shares = value / price;
+        if (!Number.isFinite(shares) || shares <= 0) return '';
+        let text = shares.toFixed(4);
+        if (text.indexOf('.') !== -1) text = text.replace(/0+$/, '').replace(/\.$/, '');
+        return text;
+    }
+
+    function isBlank(v) {
+        return v === undefined || v === null || String(v).trim() === '';
+    }
+
+    /* 把一个资产对象规整成界面认识的样子：六个字段全是字符串。
+     * legacy = true 表示来源是旧格式（v1 备份 / 旧本地存储），需要先把 currentPrice 换算成 currentShares。
+     */
+    function normalizeAsset(raw, index, legacy) {
         const a = (raw && typeof raw === 'object') ? raw : {};
+        const src = Object.assign({}, a);
+        if (legacy && isBlank(src.currentShares) && !isBlank(src.currentPrice)) {
+            const derived = deriveShares(src.currentValue, src.currentPrice);
+            if (derived !== '') src.currentShares = derived;
+        }
         const out = {};
-        FIELDS.forEach((k) => { out[k] = toText(a[k], DEFAULT_BY_FIELD[k]); });
+        FIELDS.forEach((k) => { out[k] = toText(src[k], DEFAULT_BY_FIELD[k]); });
         if (out.name.trim() === '') out.name = `资产${index + 1}`;
         return out;
     }
 
-    function normalizeAssets(list) {
-        return list.map(normalizeAsset);
+    function normalizeAssets(list, legacy) {
+        return list.map((asset, index) => normalizeAsset(asset, index, legacy));
     }
 
     /* 打包成可写进文件的普通对象。now 只为测试可注入。 */
@@ -96,7 +125,8 @@ var Backup = (function () {
             return fail('这不是本软件的备份文件。');
         }
 
-        const ver = data.formatVersion === undefined ? FORMAT_VERSION : data.formatVersion;
+        // 没写版本号的按最早的 v1 处理：有 currentShares 就照用，只有 currentPrice 就换算
+        const ver = data.formatVersion === undefined ? 1 : data.formatVersion;
         if (!Number.isInteger(ver) || ver < 1) {
             return fail('备份文件的版本号不对，无法读取。');
         }
@@ -115,13 +145,14 @@ var Backup = (function () {
             return fail('备份文件里的资产数据格式不对。');
         }
 
-        const assets = normalizeAssets(data.assets);
+        // v1 存的是 currentPrice，读进来时换算成 currentShares
+        const assets = normalizeAssets(data.assets, ver < 2);
         return { ok: true, assetCount: assets.length, assets: assets };
     }
 
     return {
         FORMAT, FORMAT_VERSION, APP_NAME, MIN_ASSETS, MAX_ASSETS, FIELDS,
-        build, parse, normalizeAssets,
+        build, parse, normalizeAssets, deriveShares,
     };
 })();
 

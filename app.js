@@ -115,13 +115,15 @@ function createAssetInputs(savedAssets) {
             (saved[key] === undefined || saved[key] === null) ? fallback : String(saved[key]);
 
         const name = pick('name', `资产${i + 1}`);
-        const currentValue = pick('currentValue', String(10000 + i * 5000));
+        const defaultCurrentValue = 10000 + i * 5000;
+        const currentValue = pick('currentValue', String(defaultCurrentValue));
         const targetRatio = pick('targetRatio', String(defaultRatios[i] / 100));
         const buyFeeRate = pick('buyFeeRate', '0.50');
         const sellFeeRate = pick('sellFeeRate', '0');
-        const currentPrice = pick('currentPrice', (1 + i * 0.5).toFixed(4));
+        // 默认示例：市值 10000/15000/20000，按单价 1/1.5/2 折算，份额都是 10000
+        const currentShares = pick('currentShares', String(Math.round(defaultCurrentValue / (1 + i * 0.5))));
 
-        saveArr.push({ name, currentValue, targetRatio, buyFeeRate, sellFeeRate, currentPrice });
+        saveArr.push({ name, currentValue, targetRatio, buyFeeRate, sellFeeRate, currentShares });
 
         const div = document.createElement('div');
         div.className = 'asset-item';
@@ -132,8 +134,8 @@ function createAssetInputs(savedAssets) {
             <label>目标配置比例（%）：</label><input type="number" class="targetRatio" min="0" max="100" step="0.01" value="${esc(targetRatio)}">
             <label>买入手续费率（%）：</label><input type="number" class="buyFeeRate" min="0" step="0.01" value="${esc(buyFeeRate)}">
             <label>卖出费率（%）：</label><input type="number" class="sellFeeRate" min="0" step="0.01" value="${esc(sellFeeRate)}">
-            <label>当前价格（元/份）：</label><input type="number" class="currentPrice" min="0.0001" step="0.0001" value="${esc(currentPrice)}">
-            <div class="tip">费率填百分数：0.50 表示 0.50%。卖出费率多数情况下填 0，卖出不收费就留 0。</div>
+            <label>当前份额（份）：</label><input type="number" class="currentShares" min="0" step="0.01" value="${esc(currentShares)}">
+            <div class="tip">当前价格不用填：软件按「当前市值 ÷ 当前份额」自动推算。费率填百分数：0.50 表示 0.50%。卖出费率多数情况下填 0，卖出不收费就留 0。</div>
         `;
         container.appendChild(div);
     }
@@ -158,7 +160,7 @@ function collectAssetsFromDom() {
         targetRatio: item.querySelector('.targetRatio').value,
         buyFeeRate: item.querySelector('.buyFeeRate').value,
         sellFeeRate: item.querySelector('.sellFeeRate').value,
-        currentPrice: item.querySelector('.currentPrice').value,
+        currentShares: item.querySelector('.currentShares').value,
     }));
 }
 
@@ -173,9 +175,23 @@ function saveDataToStorage(assets) {
         targetRatio: String(a.targetRatio == null ? '' : a.targetRatio),
         buyFeeRate: String(a.buyFeeRate == null ? '0' : a.buyFeeRate),
         sellFeeRate: String(a.sellFeeRate == null ? '0' : a.sellFeeRate),
-        currentPrice: String(a.currentPrice == null ? '' : a.currentPrice),
+        currentShares: String(a.currentShares == null ? '' : a.currentShares),
     }));
     safeStorage.set(STORAGE_KEY, JSON.stringify({ assetCount: normalized.length, assets: normalized }));
+}
+
+/* 旧版本存的是 currentPrice（当前价格）。升级后输入框改成 currentShares（当前份额），
+ * 打开旧数据时按「市值 ÷ 单价」换算一次；createAssetInputs() 会顺手写回新格式。
+ * 换算不了（例如市值为 0）就留空，让用户自己补填。
+ */
+function migrateSavedAsset(a) {
+    if (!a || typeof a !== 'object') return a;
+    const blank = v => v === undefined || v === null || String(v).trim() === '';
+    if (blank(a.currentShares) && !blank(a.currentPrice)) {
+        const derived = Backup.deriveShares(a.currentValue, a.currentPrice);
+        return Object.assign({}, a, { currentShares: derived });
+    }
+    return a;
 }
 
 function loadStoredData() {
@@ -186,7 +202,8 @@ function loadStoredData() {
         if (parsed.assetCount) {
             document.getElementById('assetCount').value = parsed.assetCount;
         }
-        createAssetInputs(parsed.assets);
+        const assets = Array.isArray(parsed.assets) ? parsed.assets.map(migrateSavedAsset) : parsed.assets;
+        createAssetInputs(assets);
     } catch (e) {
         console.error('加载本地存储失败：', e);
     }
@@ -210,7 +227,7 @@ function readAssetsFromDom() {
         ratioPct: a.targetRatio,
         buyFeePct: a.buyFeeRate,
         sellFeePct: a.sellFeeRate,
-        price: a.currentPrice,
+        shares: a.currentShares,
     }));
     return Core.readAssets(mapped);
 }
@@ -433,6 +450,7 @@ function exportExcel(type) {
             '手续费(元)': r.fee,
             '实际现金流(元)': r.cash,
             '份额(份)': r.shares,
+            '当前份额(份)': r.currentShares,
             '当前价格(元/份)': r.price,
             '买入费率(%)': r.buyFeePct,
             '卖出费率(%)': r.sellFeePct,
